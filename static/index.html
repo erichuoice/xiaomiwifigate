@@ -303,7 +303,8 @@
     next: null, tier: 0, timer: null, target: null, targetName: '',
     cdTimer: null, clockSkew: 0, schTimer: null, focus: [],
     savings: 0, savTarget: '', savBusy: false, savWin: null, savPending: 0,
-    autoTimer: null          // 答对后 1 秒自动下一题的定时器
+    autoTimer: null,         // 旧版自动下一题定时器（保留占位，3.51.0 起答对立即跳）
+    shownAt: 0               // 3.51.0：这道题开始显示的时间（算答题用时）
   };
   var LETTERS = 'ABCDEFGH';
 
@@ -650,6 +651,7 @@
     S.question = payload.question;
     S.index = payload.index;
     S.total = payload.total;
+    S.shownAt = Date.now();
     if (payload.focus) S.focus = payload.focus;
     S.results = payload.results || [];
     S.next = null;
@@ -1075,11 +1077,13 @@
     if (S.busy || S.answered || !S.question || S.picked.length === 0) return;
     S.busy = true;
     setMain('正在判卷…', false);
+    var elapsedMs = Math.max(0, Date.now() - (S.shownAt || Date.now()));
     fetch('/api/answer', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'same-origin',
-      body: JSON.stringify({ id: S.question.id, choices: S.picked })
+      body: JSON.stringify({ id: S.question.id, choices: S.picked,
+                             elapsed_ms: elapsedMs })
     }).then(function (r) {
       return r.json().then(function (j) { return { status: r.status, data: j }; });
     }).then(function (res) {
@@ -1150,12 +1154,8 @@
         setMain('下一题', true);
         el('main').onclick = nextQuestion;
         if (d.correct) {
-          // 3.35.0：答对了只停留 1 秒就自动进入下一题（答错才需要手动点）
-          clearTimeout(S.autoTimer);
-          S.autoTimer = setTimeout(function () {
-            S.autoTimer = null;
-            nextQuestion();
-          }, 1000);
+          // 3.51.0：答对立刻进入下一题（不再停留 1 秒；答错才需要手动点）
+          nextQuestion();
         }
         return;
       }

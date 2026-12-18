@@ -42,6 +42,8 @@ PATH = os.path.join(STATE, "learning.json")
 HISTORY_LIMIT = 400
 WRONG_LIMIT = 200
 TOPIC_LIMIT = 120
+MASTERED_RIGHT = 3          # 3.51.0：累计答对 3 次即视为掌握，不再进入出题范围
+MAX_ANSWER_SECS = 3600      # 单题答题时间上限（秒），防止挂机一小时污染平均用时
 _lock = threading.Lock()
 
 # 答错后的复习间隔（秒）：越快重逢越能记牢，连续答对则逐步拉长
@@ -134,6 +136,7 @@ def topic_of(q):
 
 def _empty_device():
     return {"history": [], "wrong": [], "topics": {},
+            "right_counts": {},
             "rounds": {"total": 0, "perfect": 0, "last": 0}}
 
 
@@ -187,21 +190,36 @@ def _dev(data, who, create=True):
         dev.setdefault("wrong", [])
         dev.setdefault("topics", {})
         dev.setdefault("rounds", {"total": 0, "perfect": 0, "last": 0})
+        if "right_counts" not in dev:
+            # 老数据没有累计答对次数：从现有 history 推一遍（只取能看到的）
+            rc = {}
+            for h in dev.get("history") or []:
+                if h.get("ok") and h.get("qid"):
+                    rc[h["qid"]] = rc.get(h["qid"], 0) + 1
+            dev["right_counts"] = rc
     return dev or _empty_device()
 
 
 # ---------------------------------------------------------------- 记录
 
-def record_answer(who, q, ok, ts=None):
+def record_answer(who, q, ok, ts=None, secs=None):
     """每答一题记一次：知识点掌握度、历史、错题本与复习排期。
 
     who = 学习者（3.18.0 起 = 题库 id，一个人一套题库，不按设备区分）。
+    secs：3.51.0 起记录这道题的答题用时（秒），存进 history[].secs；
+    ok 时同时累计 right_counts[qid]（答对 3 次后不再进入出题范围）。
     """
     who = str(who or "").strip().lower()
     if not who:
         return
     ts = float(ts or time.time())
     topic = topic_of(q)
+    try:
+        secs_v = float(secs) if secs is not None else None
+    except (TypeError, ValueError):
+        secs_v = None
+    if secs_v is not None:
+        secs_v = round(max(0.0, min(float(MAX_ANSWER_SECS), secs_v)), 1)
     with _lock:
         data = _load()
         dev = _dev(data, who)
@@ -216,11 +234,17 @@ def record_answer(who, q, ok, ts=None):
                           reverse=True)[:TOPIC_LIMIT]
             dev["topics"] = dict(keep)
 
-        dev["history"].append({
+        hist_rec = {
             "qid": q.get("id", ""), "topic": topic,
             "subject": q.get("subject", ""), "ok": bool(ok), "ts": int(ts),
-        })
+        }
+        if secs_v is not None:
+            hist_rec["secs"] = secs_v
+        dev["history"].append(hist_rec)
         dev["history"] = dev["history"][-HISTORY_LIMIT:]
+        if ok and q.get("id"):
+            rc = dev.setdefault("right_counts", {})
+            rc[q["id"]] = int(rc.get(q["id"], 0) or 0) + 1
         dev["diff"] = adjust_difficulty(dev)
 
         wrong = dev["wrong"]
@@ -299,8 +323,16 @@ def _merge_dev(a, b):
         rounds["total"] += int(src.get("total", 0))
         rounds["perfect"] += int(src.get("perfect", 0))
         rounds["last"] = max(rounds["last"], int(src.get("last", 0)))
+    right_counts = {}
+    for src in (a.get("right_counts") or {}, b.get("right_counts") or {}):
+        for qid, cnt in src.items():
+            right_counts[qid] = right_counts.get(qid, 0) + int(cnt or 0)
+    if not right_counts:
+        for h in hist:
+            if h.get("ok") and h.get("qid"):
+                right_counts[h["qid"]] = right_counts.get(h["qid"], 0) + 1
     return {"history": hist, "wrong": wrong_list, "topics": topics,
-            "rounds": rounds}
+            "rounds": rounds, "right_counts": right_counts}
 
 
 def migrate_bank_keys(mapping=None):
@@ -553,13 +585,15 @@ def question_stats(who):
         return {}
     with _lock:
         dev = dict(_dev(_load(), key, create=False))
+    rc = dev.get("right_counts") or {}
     out = {}
     for h in dev.get("history") or []:
         qid = str(h.get("qid") or "").strip()
         if not qid:
             continue
         rec = out.setdefault(qid, {"qid": qid, "total": 0, "right": 0,
-                                   "wrong": 0, "last": 0})
+                                   "wrong": 0, "last": 0,
+                                   "time_total": 0.0, "time_n": 0})
         rec["total"] += 1
         if h.get("ok"):
             rec["right"] += 1
@@ -568,6 +602,15 @@ def question_stats(who):
         ts = int(h.get("ts") or 0)
         if ts > rec["last"]:
             rec["last"] = ts
+        _sec = h.get("secs")
+        if isinstance(_sec, (int, float)) and _sec >= 0:
+            rec["time_total"] = round(rec["time_total"] + float(_sec), 1)
+            rec["time_n"] += 1
+    for qid, rec in out.items():
+        rec["avg_secs"] = (round(rec["time_total"] / rec["time_n"], 1)
+                           if rec["time_n"] else None)
+        rec["right_all"] = int(rc.get(qid, 0) or 0)
+        rec["mastered"] = rec["right_all"] >= MASTERED_RIGHT
     return out
 
 
@@ -749,6 +792,10 @@ def ability(who, now=None):
     topics.sort(key=lambda x: (x["mastery"], -x["samples"]))
     diff, star = difficulty_of(dev)
     _ss = subject_stats(who, now)
+    _times = [float(h.get("secs")) for h in hist
+              if isinstance(h.get("secs"), (int, float))]
+    _avg_secs = round(sum(_times) / len(_times), 1) if _times else None
+    _rc = dev.get("right_counts") or {}
     return {
         "learner": str(who or "").strip().lower(),
         "total": len(hist), "correct": correct,
@@ -766,6 +813,9 @@ def ability(who, now=None):
         "subjects": _ss["subjects"],
         "weakest_subject": _ss["weakest"],
         "topics": topics,
+        "avg_secs": _avg_secs,
+        "mastered_count": sum(1 for c in _rc.values()
+                              if int(c or 0) >= MASTERED_RIGHT),
         "wrong": [{
             "qid": w.get("qid", ""), "text": w.get("text", "")[:120],
             "topic": w.get("topic", ""), "subject": w.get("subject", ""),
@@ -959,16 +1009,27 @@ def pick_questions(pool, who, n, now=None):
     层内按弱项知识点加权排序。另保留：同一知识点一轮最多占一半、
     题型混合、不重复、乱序。返回 n 道题。
     """
-    pool = [q for q in (pool or []) if q]
-    n = max(1, min(int(n), len(pool)))
-    if not pool:
+    full_pool = [q for q in (pool or []) if q]
+    if not full_pool:
         return []
+    n = max(1, min(int(n), len(full_pool)))
     now = float(now or time.time())
     try:
         with _lock:
             dev = dict(_dev(_load(), who, create=False))
     except Exception:
         dev = _empty_device()
+    # 3.51.0：累计答对 3 次的题（已掌握）不进正常出题范围
+    rc = dev.get("right_counts") or {}
+
+    def _right_count(q):
+        return int(rc.get(str(q.get("id") or ""), 0) or 0)
+
+    mastered_ids = {str(q.get("id") or "") for q in full_pool
+                    if str(q.get("id") or "")
+                    and _right_count(q) >= MASTERED_RIGHT}
+    pool = [q for q in full_pool
+            if str(q.get("id") or "") not in mastered_ids]
     weak = {w["topic"]: w for w in weak_topics(dev)}
     _, target_star = difficulty_of(dev)
     wrong = {str(w.get("qid") or ""): w for w in (dev.get("wrong") or [])}
@@ -1053,6 +1114,24 @@ def pick_questions(pool, who, n, now=None):
     chosen = _fix_type_mix(chosen, pool, topic_cap,
                            protect={q.get("id") for q in tiers[0]})
     chosen = _enforce_topic_cap(chosen, pool, topic_cap)
+    # 3.51.0：没掌握的题不够凑满这一轮时，才把已掌握的题补回来
+    # （优先补答对次数少的、最近没练过的）
+    if len(chosen) < n and mastered_ids:
+        _last = {}
+        for h in dev.get("history") or []:
+            _qid = str(h.get("qid") or "")
+            if _qid:
+                _last[_qid] = max(int(h.get("ts") or 0), _last.get(_qid, 0))
+        _rest = [q for q in full_pool
+                 if str(q.get("id") or "") in mastered_ids
+                 and q.get("id") not in used]
+        _rest.sort(key=lambda q: (_right_count(q),
+                                  _last.get(str(q.get("id") or ""), 0)))
+        for q in _rest:
+            if len(chosen) >= n:
+                break
+            used.add(q.get("id"))
+            chosen.append(q)
     # 去重保险（题库里若有重复 id）
     out, seen = [], set()
     for q in chosen:

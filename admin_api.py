@@ -698,6 +698,8 @@ def dispatch(st, adapter, method, path, headers, raw, peer):
                 "rounds": a["rounds"], "perfect": a["perfect"],
                 "last": a["last"],
                 "wrong_count": a["wrong_count"], "due_count": a["due_count"],
+                "avg_secs": a.get("avg_secs"),
+                "mastered_count": a.get("mastered_count", 0),
                 "weak": [w["topic"] for w in a["weak"][:3]],
                 "weakest_subject": a.get("weakest_subject") or "",
             })
@@ -714,6 +716,8 @@ def dispatch(st, adapter, method, path, headers, raw, peer):
                 "rounds": a["rounds"], "perfect": a["perfect"],
                 "last": a["last"],
                 "wrong_count": a["wrong_count"], "due_count": a["due_count"],
+                "avg_secs": a.get("avg_secs"),
+                "mastered_count": a.get("mastered_count", 0),
                 "weak": [w["topic"] for w in a["weak"][:3]],
                 "weakest_subject": a.get("weakest_subject") or "",
             })

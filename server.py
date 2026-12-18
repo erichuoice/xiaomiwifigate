@@ -220,6 +220,7 @@ def start_round(ip, mac, bank, tier_index):
         # 3.50.7：本轮采用「这个档位」的放行规则；开答后后台改了规则也不打断
         "pass_rule": tier_pass_rule(bank, tier_index),
         "idx": 0, "results": [], "ts": time.time(),
+        "shown_at": time.time(),   # 3.51.0：本题开始显示的时间（算答题时间用）
     }
     with _mutex:
         _sessions[ip] = sess
@@ -1387,11 +1388,24 @@ class Handler(BaseHTTPRequestHandler):
         else:
             passed = False
 
+        # 3.51.0：记录这道题的答题时间（秒）
+        # 前端会传 elapsed_ms（从题目显示到点答案）；没有就按服务端收到题目的时间兜底。
+        _secs = None
+        if payload.get("elapsed_ms") is not None:
+            try:
+                _secs = max(0.0, float(payload.get("elapsed_ms")) / 1000.0)
+            except (TypeError, ValueError):
+                _secs = None
+        if _secs is None:
+            _secs = max(0.0, time.time() - float(sess.get("shown_at")
+                                                   or sess.get("ts") or time.time()))
+        sess["shown_at"] = time.time()
+
         # 学情：逐题记入错题本 / 知识点掌握度，一轮结束记轮次。
         # 记录失败绝不能影响判卷与放行。
         try:
             # 3.18.0：学情按「人」记（题库 id），同一题库下换设备/代答都算同一个人
-            learning.record_answer(sess["bank_id"], q, ok)
+            learning.record_answer(sess["bank_id"], q, ok, secs=_secs)
             if idx >= total:
                 learning.record_round(sess["bank_id"], passed)
         except Exception as exc:

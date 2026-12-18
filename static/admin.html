@@ -1339,7 +1339,12 @@
       var qs = qStats[q.id];
       var statPill = qs
         ? '<span class="pill">做过 ' + qs.total + ' 次 · 对 ' + qs.right +
-          ' · 错 ' + qs.wrong + '</span>'
+          ' · 错 ' + qs.wrong + '</span>' +
+          (qs.avg_secs != null
+            ? ' <span class="pill">平均用时 ' + qs.avg_secs + ' 秒</span>' : '') +
+          (qs.mastered
+            ? ' <span class="pill ok">已掌握 · 答对 ' + (qs.right_all || 0) +
+              ' 次不再出题</span>' : '')
         : '<span class="pill">做过 0 次</span>';
       meta.innerHTML = escHtml([typeCn, q.stage || '未分学段', q.grade, q.subject,
         q.star ? '★' + q.star : ''].filter(Boolean).join(' · ') +
@@ -2344,7 +2349,12 @@
         '<span class="stat">轮次 / 全对<b>' + (r.rounds || 0) + ' / ' +
         (r.perfect || 0) + '</b></span>' +
         '<span class="stat">错题<b>' + r.wrong_count + '</b></span>' +
-        '<span class="stat">待复习<b>' + r.due_count + '</b></span></div>' +
+        '<span class="stat">待复习<b>' + r.due_count + '</b></span>' +
+        (r.avg_secs != null
+          ? '<span class="stat">平均用时<b>' + r.avg_secs + ' 秒</b></span>' : '') +
+        (r.mastered_count
+          ? '<span class="stat">已掌握<b>' + r.mastered_count + ' 题</b></span>' : '') +
+        '</div>' +
         '<div>弱项：' + ((r.weak || []).length
           ? r.weak.map(function (t) { return '<span class="pill no">' + escHtml(t) + '</span>'; }).join('')
           : '<span class="hint">暂无明显弱项</span>') + '</div>';

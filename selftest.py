@@ -1827,6 +1827,116 @@ def main():
           bool(last.get("expire_at")), str(last.get("expire_at")))
     savings.drop_bank(test_bank.get("id", ""))
 
+    # ---- 3.51.0：答题用时 + 答对 3 次不再出题 ----
+    _tm_ip = "10.%d.21.77" % SEED
+    _tmh = hashlib.md5(_tm_ip.encode("utf-8")).hexdigest()
+    _tm_mac = "02:%s:%s:%s:%s:%s" % (_tmh[0:2], _tmh[2:4], _tmh[4:6],
+                                     _tmh[6:8], _tmh[8:10])
+    _tm_defs = [
+        {"type": "single", "text": "用时自检 1+1=?", "options": ["2", "3"],
+         "answer": 0, "explain": "", "stage": "小学", "subject": "数学", "star": 1},
+        {"type": "single", "text": "用时自检 2+2=?", "options": ["4", "5"],
+         "answer": 0, "explain": "", "stage": "小学", "subject": "数学", "star": 1},
+        {"type": "single", "text": "用时自检 3+3=?", "options": ["6", "7"],
+         "answer": 0, "explain": "", "stage": "小学", "subject": "数学", "star": 1},
+        {"type": "single", "text": "用时自检 4+4=?", "options": ["8", "9"],
+         "answer": 0, "explain": "", "stage": "小学", "subject": "数学", "star": 1},
+    ]
+    code, res = admin("/api/admin/bank", {
+        "name": "用时与掌握自检", "tiers": [{"questions": 1, "minutes": 10}],
+        "devices": [_tm_mac], "questions": _tm_defs})
+    _tm_id = (res.get("bank") or {}).get("id", "")
+    _tm_qs = (res.get("bank") or {}).get("questions") or []
+    _tm_ans = {q["id"]: q["answer"] for q in _tm_qs}
+    check("用时/掌握自检题库创建", code == 200 and len(_tm_qs) == 4)
+    code, rnd = start(0, target=_tm_mac)
+    _tq = rnd.get("question") or {}
+    _ta = _tm_ans.get(_tq.get("id"), 0)
+    code, fb1 = admin("/api/answer", {
+        "id": _tq.get("id"),
+        "choices": _ta if isinstance(_ta, list) else [_ta],
+        "elapsed_ms": 1500}, ip=IP_MAIN)
+    check("提交答案时带上用时（3.51.0）", code == 200 and fb1.get("ok") is True,
+          str(code))
+    code, _ld = admin("/api/admin/learning?bank=" + _tm_id)
+    _detail = (_ld or {}).get("detail") or {}
+    check("学情接口记录平均答题用时（3.51.0）",
+          abs(float(_detail.get("avg_secs") or 0) - 1.5) < 0.01,
+          str(_detail.get("avg_secs")))
+    code, _qs = admin("/api/admin/question/stats?bank=" + _tm_id)
+    _st = ((_qs or {}).get("stats") or {}).get(_tq.get("id")) or {}
+    check("题目统计记录平均用时（3.51.0）",
+          abs(float(_st.get("avg_secs") or 0) - 1.5) < 0.01 and
+          _st.get("time_n") == 1, str(_st.get("avg_secs")))
+    # 直接往学情里再补 3 次答对（模拟多轮答对同一题）
+    _mid = _tm_qs[0]["id"]
+    for _k in range(3):
+        learning.record_answer(_tm_id, _tm_qs[0], True, secs=2.0)
+    code, _qs = admin("/api/admin/question/stats?bank=" + _tm_id)
+    _st2 = ((_qs or {}).get("stats") or {}).get(_mid) or {}
+    check("累计答对 3 次标记已掌握（3.51.0）",
+          _st2.get("mastered") is True and _st2.get("right_all", 0) >= 3,
+          str(_st2.get("right_all")))
+    _seen = []
+    for _k in range(3):
+        code, rnd = start(0, target=_tm_mac)
+        _seen.append((rnd.get("question") or {}).get("id"))
+    check("已掌握的题目不再进入正常组卷（3.51.0）",
+          all(x and x != _mid for x in _seen), str(_seen))
+    # 未掌握的题不够时，才用已掌握的题兜底
+    for _q in _tm_qs:
+        for _k in range(3):
+            learning.record_answer(_tm_id, _q, True, secs=1.0)
+    code, rnd = start(0, target=_tm_mac)
+    check("未掌握的不够时已掌握题兜底（3.51.0）",
+          code == 200 and (rnd.get("question") or {}).get("id") in _tm_ans,
+          str(code))
+    admin("/api/admin/bank/delete", {"id": _tm_id})
+    admin("/api/admin/learning/clear", {"bank_id": _tm_id})
+
+    with open(os.path.join(BASE, "static", "admin.html"), encoding="utf-8") as _f:
+        _adm_t = _f.read()
+    check("后台题目列表展示平均用时与已掌握标记（3.51.0）",
+          "平均用时 " in _adm_t and "已掌握 · 答对 " in _adm_t and
+          "mastered_count" in _adm_t)
+    check("学情页展示平均用时（3.51.0）",
+          "平均用时<b>" in _adm_t and "已掌握<b>" in _adm_t)
+
+    # 纯函数单测：record_answer 记时间和累计答对次数
+    _old_ll = learning.PATH
+    try:
+        learning.PATH = os.path.join(tempfile.mkdtemp(prefix="wg-time-"),
+                                     "learning.json")
+        _uq = {"id": "q_tm", "text": "计时测试 1+1=?", "options": ["2", "3"],
+               "answer": 0, "subject": "数学", "stage": "小学",
+               "type": "single", "topic": "加法"}
+        learning.record_answer("bank_t", _uq, True, secs=2.5)
+        learning.record_answer("bank_t", _uq, True, secs=3.5)
+        learning.record_answer("bank_t", _uq, False, secs=1.0)
+        _us = learning.question_stats("bank_t").get("q_tm") or {}
+        check("答题时间逐题记入历史并算平均（3.51.0）",
+              _us.get("time_n") == 3 and
+              abs((_us.get("avg_secs") or 0) - 2.3) < 0.05,
+              str(_us.get("avg_secs")))
+        check("答错不清零累计答对次数（3.51.0）",
+              _us.get("right_all") == 2 and _us.get("mastered") is False,
+              str(_us.get("right_all")))
+        learning.record_answer("bank_t", _uq, True, secs=2.0)
+        _us = learning.question_stats("bank_t").get("q_tm") or {}
+        check("累计答对 3 次后掌握（unit，3.51.0）",
+              _us.get("right_all") == 3 and _us.get("mastered") is True)
+        _uo = {"id": "q_other", "text": "另一题", "options": ["A", "B"],
+               "answer": 0, "subject": "数学", "type": "single", "topic": "加法"}
+        _picked = learning.pick_questions([_uq, _uo], "bank_t", 1)
+        check("pick_questions 不再抽已掌握题（3.51.0）",
+              len(_picked) == 1 and _picked[0]["id"] == "q_other",
+              str([q.get("id") for q in _picked]))
+        _picked2 = learning.pick_questions([_uq], "bank_t", 1)
+        check("只剩已掌握题时可兜底出题（3.51.0）",
+              len(_picked2) == 1 and _picked2[0]["id"] == "q_tm")
+    finally:
+        learning.PATH = _old_ll
+
     # ---- 还原 ----
     code, res = admin("/api/admin/backup/import", {"data": orig_backup})
     check("备份整份还原", code == 200 and res.get("ok") is True,
@@ -3200,14 +3310,17 @@ def main():
           "el('chips').style.display = show ? 'flex' : 'none';" in index_html and
           "el('answer-hint').style.display = show ? 'block' : 'none';" in index_html and
           "el('progress').style.display = 'none';" in index_html)
-    check("答题页单选/判断选中即提交、答对 1 秒自动下一题（3.35.0）",
+    _corr_at = index_html.find("if (d.correct) {")
+    _corr_seg = index_html[_corr_at:_corr_at + 300] if _corr_at >= 0 else ""
+    check("答题页单选/判断选中即提交、答对立刻进入下一题（3.51.0）",
           "选中答案就提交" in index_html and
           "S.picked = [idx];" in index_html and
           "        submit();" in index_html and
           "if (d.correct) {" in index_html and
-          "S.autoTimer = setTimeout(function () {" in index_html and
-          "}, 1000);" in index_html and
-          "clearTimeout(S.autoTimer);" in index_html and
+          "nextQuestion();" in _corr_seg and
+          "setTimeout" not in _corr_seg and
+          "elapsed_ms" in index_html and
+          "S.shownAt = Date.now();" in index_html and
           "单选 / 判断：点一下选项就直接提交" in index_html)
     check("后台反馈列表展示 AI 审核结果与重新分析按钮（3.50.9）",
           "aiAuditCell" in admin_html and "重新分析" in admin_html and
