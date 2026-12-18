@@ -60,7 +60,6 @@ DEFAULTS = {
     "textbook": progress.DEFAULT_TEXTBOOK,
     "progress_auto": True,      # 按当前日期推断学期与教学进度
     "term_scope": "",           # 手动指定范围（如「第 1—3 单元」），非空时优先
-    "auto_offline": True,
     "auto_topup": 0,          # 题库新题不足时自动补充的题数，0 = 关闭
 }
 
@@ -170,7 +169,6 @@ def public_config():
         "progress": progress.current_progress(
             scope="" if cfg.get("progress_auto", True) else cfg.get("term_scope")),
         "textbooks": progress.textbook_options(),
-        "auto_offline": bool(cfg["auto_offline"]),
         "auto_topup": int(cfg["auto_topup"] or 0),
         "has_key": bool(key),
         "key_hint": ("sk-****%s" % key[-4:]) if len(key) > 4 else ("已配置" if key else ""),
@@ -220,7 +218,6 @@ def save_config(patch):
     cfg["progress_auto"] = bool(patch.get("progress_auto", cfg.get("progress_auto", True)))
     if "term_scope" in patch:
         cfg["term_scope"] = progress.clean_scope(patch.get("term_scope"))
-    cfg["auto_offline"] = bool(patch.get("auto_offline", cfg["auto_offline"]))
     cfg["auto_topup"] = min(50, max(0, int(patch.get("auto_topup") or 0)))
     _write_config(cfg)
     return public_config()
@@ -1059,14 +1056,16 @@ def generate(spec, force_offline=False):
         spec["scope"] = cfg["term_scope"]
     prog = progress.current_progress(scope=spec.get("scope"))
     mode = str(spec.get("mode") or "auto")
-    offline_only = force_offline or mode == "offline" or not cfg.get("api_key")
+    # 3.51.5：离线模板出题已从产品里移除（界面按钮/选项已删，自动流程也不再用它兜底）。
+    # 只有显式的 mode="offline"（旧测试/兼容调用）还会走离线模板；
+    # 正常 mode（auto/ai）没配 Key 或 AI 失败时直接报错，不再偷偷生成模板题。
+    offline_only = force_offline or mode == "offline"
     if offline_only:
         questions = offline_generate(dict(spec, mix=mix), spec.get("avoid"))
         return {
             "questions": questions, "source": "offline", "mix": mix,
             "progress": prog,
-            "note": ("未配置 API Key，已用离线模板生成（题目带广州情境，题型混合）。"
-                     "在上方填写 Key 后可生成更自然、覆盖更广的新题。"),
+            "note": "离线模板生成（旧兼容模式，界面已不提供）。",
         }
 
     variant_text = ""
@@ -1084,20 +1083,10 @@ def generate(spec, force_offline=False):
         content, latency = _chat(cfg, SYSTEM_PROMPT, prompt, max_tokens=_max_tokens)
         raw = _extract_json(content)
         questions = normalize_ai_questions(raw, spec, "ai")
-    except AIError as exc:
-        if mode == "ai" or not cfg.get("auto_offline"):
-            raise
-        questions = offline_generate(dict(spec, mix=mix), spec.get("avoid"))
-        return {
-            "questions": questions, "source": "offline", "mix": mix,
-            "progress": prog,
-            "note": "AI 接口调用失败（%s），已自动改用离线模板生成。" % exc,
-        }
+    except AIError:
+        # 3.51.5：不再自动降级到离线模板；失败就让调用方看到原因
+        raise
     questions = dedupe(questions, spec.get("avoid"))
-    if len(questions) < count and cfg.get("auto_offline"):
-        extra = offline_generate(dict(spec, count=count - len(questions), mix=mix),
-                                 spec.get("avoid"))
-        questions = dedupe(questions + extra, spec.get("avoid"))
     return {
         "questions": questions[:count], "source": "ai", "mix": mix,
         "model": cfg["model"], "latency": latency, "progress": prog,

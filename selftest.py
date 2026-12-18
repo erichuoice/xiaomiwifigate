@@ -1034,6 +1034,15 @@ def main():
     check("未配置 Key 时测试连接如实报错", code == 502 and
           "API Key" in (res.get("detail") or ""), res.get("detail", "")[:40])
 
+    # 3.51.5：离线模板出题已移除（自动/手动的 auto 模式失败直接报错，不再退回离线）
+    code, res = admin("/api/admin/ai/generate", {
+        "spec": {"stage": "小学", "grade": "四年级", "subject": "数学",
+                 "count": 2, "mode": "auto"},
+        "bank_id": ai_bank_id, "focus_weak": False})
+    check("没配 Key 时 AI 出题直接报错、不回退离线模板（3.51.5）",
+          code == 502 and "API Key" in (res.get("detail") or ""),
+          str(res.get("detail"))[:60])
+
     code, res = admin("/api/admin/ai/generate", {
         "spec": {"stage": "小学", "grade": "四年级", "subject": "数学",
                  "count": 6, "mode": "offline"},
@@ -2036,6 +2045,48 @@ def main():
               "截断" in _trunc_msg, _trunc_msg[:40])
     finally:
         ai_bank.urllib.request.urlopen = _old_urlopen
+
+    # ---- 3.51.5：离线模板出题移除 + 清理旧离线题 ----
+    with open(os.path.join(BASE, "static", "admin.html"), encoding="utf-8") as _f:
+        _adm_off = _f.read()
+    with open(os.path.join(BASE, "ai_bank.py"), encoding="utf-8") as _f:
+        _ai_src_off = _f.read()
+    check("离线出题入口与自动降级已移除（3.51.5）",
+          "ai-gen-offline" not in _adm_off and "auto-mode" not in _adm_off and
+          "用离线模板生成" not in _adm_off and
+          "自动改用离线模板" not in _adm_off and
+          'cfg.get("auto_offline")' not in _ai_src_off and
+          '"auto_offline"' not in _ai_src_off)
+
+    code, _offres = admin("/api/admin/bank", {
+        "name": "离线清理自检",
+        "tiers": [{"questions": 1, "minutes": 10}],
+        "devices": [],
+        "questions": [
+            {"type": "single", "text": "清理离线自检 1+1=?",
+             "options": ["2", "3"], "answer": 0, "stage": "小学",
+             "subject": "数学", "star": 1, "source": "offline"},
+            {"type": "single", "text": "清理离线自检 2+2=?",
+             "options": ["4", "5"], "answer": 0, "stage": "小学",
+             "subject": "数学", "star": 1, "source": "auto-offline"},
+            {"type": "single", "text": "清理离线自检 3+3=?",
+             "options": ["6", "7"], "answer": 0, "stage": "小学",
+             "subject": "数学", "star": 1, "source": "ai"},
+        ]})
+    _offbid = (_offres.get("bank") or {}).get("id", "")
+    code, _cl = admin("/api/admin/question/cleanup-offline", {})
+    check("清理旧离线模板题接口（3.51.5）",
+          code == 200 and _cl.get("ok") is True and
+          (_cl.get("by_bank") or {}).get("离线清理自检") == 2,
+          str(_cl.get("by_bank")))
+    code, _st_after = admin("/api/admin/state")
+    _offbank = next((b for b in _st_after.get("banks") or []
+                     if b.get("id") == _offbid), {})
+    check("清理后只留下 AI 题（3.51.5）",
+          len(_offbank.get("questions") or []) == 1 and
+          (_offbank.get("questions") or [{}])[0].get("source") == "ai")
+    if _offbid:
+        admin("/api/admin/bank/delete", {"id": _offbid})
 
     # ---- 还原 ----
     code, res = admin("/api/admin/backup/import", {"data": orig_backup})
@@ -3153,7 +3204,7 @@ def main():
               ("ai-mode-manual", "ai-mode-auto", "ai-manual-sec", "ai-auto-sec",
                "function setAiMode(", "auto-enabled", "auto-threshold",
                "auto-cooldown", "auto-count", "auto-bank",
-               "auto-mode", "auto-max", "auto-run", "auto-runs",
+               "auto-max", "auto-run", "auto-runs",
                "auto-remove")) and
           "tabbtn-auto" not in admin_html and 'id="tab-auto"' not in admin_html and
           "auto-stage" not in admin_html and "auto-grade" not in admin_html and

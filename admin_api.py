@@ -835,6 +835,29 @@ def dispatch(st, adapter, method, path, headers, raw, peer):
         learning.patch_wrong(qid, clean)
         return 200, {"ok": True, "question": clean, "banks": st.banks()}, None
 
+    # ---- 3.51.5：一次性清掉旧版离线模板题（source 含 offline）----
+    if path == "/api/admin/question/cleanup-offline" and method == "POST":
+        removed, by_bank = 0, {}
+        for b in st.banks():
+            qids = [q.get("id") for q in b.get("questions") or []
+                    if "offline" in str(q.get("source") or "").lower()
+                    and q.get("id")]
+            n = 0
+            for qid in qids:
+                try:
+                    if st.delete_question(b["id"], qid):
+                        try:
+                            learning.forget_question(qid)
+                        except Exception:
+                            pass
+                        n += 1
+                except Exception:
+                    pass
+            by_bank[b["name"]] = n
+            removed += n
+        return 200, {"ok": True, "removed": removed, "by_bank": by_bank,
+                     "banks": st.banks()}, None
+
     # ---- 自动补充新题（3.10.0：每个题库可以设置不同的自动出题要求）----
     if path.startswith("/api/admin/auto-bank"):
         def payload():

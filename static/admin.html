@@ -532,7 +532,7 @@
       </div>
       <p class="hint">Key 只写入路由器的 <code>state/ai.json</code>（权限 600，已被 <code>.gitignore</code> 排除），
         后台只显示 <code>sk-****后四位</code>；不会写进日志、备份导出或 GitHub。
-        不填 Key 也能用「离线模板」出题，只是题目变化少。</p>
+        不填 Key 就无法 AI 出题（已去掉离线模板，不再用模板题凑数）。</p>
 
       <h2 style="margin-top:22px">全局设置</h2>
       <label class="fld" for="cap">每人每天最多获得多少分钟（0 = 不限）</label>
@@ -641,7 +641,6 @@
       </div>
       <div class="row">
         <button id="ai-gen">生成预览</button>
-        <button class="mini ghost" id="ai-gen-offline">用离线模板生成</button>
       </div>
       <p class="hint" id="ai-result-note" style="margin-top:10px"></p>
 
@@ -660,7 +659,7 @@
         不需要任何人点「生成预览 / 入库」。<b>每个管理对象（孩子）一套设置</b>：
         阈值、冷却、科目、题型各配各的，互不影响；学段、年级、教材、地区、教学进度
         直接沿用上面「题库」页里这个管理对象的出题范围，不用再填。
-        生成时会避开该题库已有的题干；没配 Key 或接口失败时自动改用离线模板。</p>
+        生成时会避开该题库已有的题干；没配 Key 或接口失败时这次不会生成题目（记录失败原因），不再用离线模板。</p>
       <div id="auto-status" class="ai-note">正在读取状态…</div>
 
       <h3>① 设置当前管理对象的执行条件</h3>
@@ -690,14 +689,6 @@
         <div>
           <label class="fld" for="auto-count">每次生成（1~30）</label>
           <input id="auto-count" type="number" min="1" max="30" value="30">
-        </div>
-        <div>
-          <label class="fld" for="auto-mode">出题方式</label>
-          <select id="auto-mode">
-            <option value="auto">优先 AI，失败自动降级</option>
-            <option value="offline">只用离线模板（不联网）</option>
-            <option value="ai">只用 AI（失败则不入库）</option>
-          </select>
         </div>
         <div>
           <label class="fld">出题依据</label>
@@ -2284,7 +2275,7 @@
       renderPreview(res.data.questions || []);
       var pg = res.data.progress || {};
       el('ai-result-note').textContent =
-        '来源：' + (res.data.source === 'ai' ? 'AI（' + (res.data.model || '') + '）' : '离线模板') +
+        '来源：AI（' + (res.data.model || '') + '）' +
         '　' + (res.data.note || '') + '　进度：' + (pg.scope || '');
       toast('已生成 ' + (res.data.questions || []).length + ' 道，勾选后可入库');
     }).catch(function () {
@@ -2929,7 +2920,7 @@
       subjects: subs,
       subject: subs[0] || '',
       topics: el('auto-topics').value,
-      mode: el('auto-mode').value,
+      mode: 'ai',
       focus_weak: el('auto-focus').checked,
       device_mac: '',
       max_auto: parseInt(el('auto-max').value, 10) || 0,
@@ -2968,7 +2959,7 @@
     });
     html += '</tbody></table>';
     var head = (s.running ? '　·　<span style="color:#b45309">正在生成题目…</span>' : '') +
-      '<b>AI Key：</b>' + (s.has_key ? '已配置' : '未配置（将用离线模板出题）') +
+      '<b>AI Key：</b>' + (s.has_key ? '已配置' : '未配置（无法出题）') +
       '　·　<b>只统计当前管理对象；每个对象独立计时。</b>';
     el('auto-status').innerHTML = head + html;
   }
@@ -3008,7 +2999,6 @@
     el('auto-threshold').value = cfg.threshold;
     el('auto-cooldown').value = cfg.cooldown_minutes;
     el('auto-count').value = cfg.count;
-    el('auto-mode').value = cfg.mode;
     el('auto-max').value = cfg.max_auto;
     el('auto-topics').value = cfg.topics || '';
     ['single', 'multi', 'judge'].forEach(function (k, i) {
@@ -3693,7 +3683,7 @@
   el('ai-save').onclick = function () { saveAiConfig(); };
   el('ai-test').onclick = testAi;
   el('ai-clear').onclick = function () {
-    if (!confirm('清除已保存的 API Key？之后出题会自动改用离线模板。')) return;
+    if (!confirm('清除已保存的 API Key？清后无法 AI 出题（不再有离线模板兜底）。')) return;
     api('/api/admin/ai/config', { clear_key: true }).then(function (res) {
       if (!requireAuth(res)) return;
       aiConfig = res.data.config;
@@ -3702,8 +3692,7 @@
       toast('已清除 Key');
     });
   };
-  el('ai-gen').onclick = function () { generateAi('auto'); };
-  el('ai-gen-offline').onclick = function () { generateAi('offline'); };
+  el('ai-gen').onclick = function () { generateAi('ai'); };
   el('ai-apply').onclick = applyAi;
   el('ai-all').onchange = function () {
     var on = el('ai-all').checked;
