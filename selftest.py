@@ -1955,6 +1955,81 @@ def main():
     finally:
         learning.PATH = _old_ll
 
+    # ---- 3.51.3：永久「做过」记录 + AI 输出长度不够的根因修复 ----
+    _old_ll3 = learning.PATH
+    try:
+        learning.PATH = os.path.join(tempfile.mkdtemp(prefix="wg-seen-"),
+                                     "learning.json")
+        _spool = [{"id": "qs%d" % i, "text": "看见测试 %d" % i,
+                   "options": ["A", "B"], "answer": 0, "subject": "数学",
+                   "type": "single", "topic": "加法"} for i in range(5)]
+        for _q in _spool[:3]:
+            learning.record_answer("bank_seen", _q, True, secs=1.0)
+        _sd = learning._load()
+        # 模拟 history 上限滚动：只剩最后 1 条
+        _sd["learners"]["bank_seen"]["history"] = \
+            _sd["learners"]["bank_seen"]["history"][-1:]
+        learning._save(_sd)
+        _doneset = learning.done_qids("bank_seen")
+        check("history 滚出上限后，做过的题仍算做过（3.51.3）",
+              {"qs0", "qs1", "qs2"} <= _doneset, str(sorted(_doneset))[:80])
+    finally:
+        learning.PATH = _old_ll3
+
+    _old_ai_load = ai_bank.load_config
+    _old_ai_chat = ai_bank._chat
+    try:
+        _fakecfg = dict(ai_bank.DEFAULTS)
+        _fakecfg.update({"api_key": "test-key", "model": "fake-model",
+                         "provider": "deepseek"})
+        ai_bank.load_config = lambda: dict(_fakecfg)
+        _cap = {}
+
+        def _fake_chat(cfg, system, user, max_tokens=3600, temperature=0.9):
+            _cap["max_tokens"] = max_tokens
+            return ('[{"type":"single","text":"截断测试 1+1=?","options":["2","3"],'
+                    '"answer":0,"subject":"数学","explain":"","star":2}]', 0.1)
+
+        ai_bank._chat = _fake_chat
+        try:
+            ai_bank.generate({"stage": "小学", "grade": "三年级",
+                              "subject": "数学", "subjects": ["数学"],
+                              "count": 30, "mode": "ai"})
+        except Exception:
+            pass
+        check("30 道题 AI 生成给足 max_tokens（3.51.3）",
+              _cap.get("max_tokens", 0) >= 8000, str(_cap.get("max_tokens")))
+    finally:
+        ai_bank.load_config = _old_ai_load
+        ai_bank._chat = _old_ai_chat
+
+    _old_urlopen = ai_bank.urllib.request.urlopen
+
+    class _FakeTrunc:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{
+                "message": {"content": "x"}, "finish_reason": "length"}]}
+            ).encode("utf-8")
+
+    try:
+        ai_bank.urllib.request.urlopen = lambda *a, **k: _FakeTrunc()
+        _trunc_msg = ""
+        try:
+            ai_bank._chat({"api_key": "x", "base_url": "https://x/v1",
+                           "model": "m", "timeout": 10}, "s", "u")
+        except ai_bank.AIError as _e:
+            _trunc_msg = str(_e)
+        check("AI 输出被截断时报出明确原因（3.51.3）",
+              "截断" in _trunc_msg, _trunc_msg[:40])
+    finally:
+        ai_bank.urllib.request.urlopen = _old_urlopen
+
     # ---- 还原 ----
     code, res = admin("/api/admin/backup/import", {"data": orig_backup})
     check("备份整份还原", code == 200 and res.get("ok") is True,

@@ -277,9 +277,15 @@ def _chat(cfg, system, user, max_tokens=3600, temperature=0.9):
         raise AIError("调用失败：%s" % type(exc).__name__)
     try:
         data = json.loads(raw)
-        content = data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        content = choice["message"]["content"]
+        finish = str(choice.get("finish_reason") or "")
     except (ValueError, KeyError, IndexError, TypeError):
         raise AIError("接口返回格式异常，不是标准 chat/completions 响应")
+    if finish == "length":
+        # 3.51.3：之前这里不检查 finish_reason，30 道题的 JSON 被截断后只报
+        # 「AI 没有返回合法 JSON」，根本看不出是输出长度不够。
+        raise AIError("AI 输出被截断（max_tokens 用完），没有生成完整 JSON")
     return content, round(time.time() - started, 1)
 
 
@@ -1071,8 +1077,11 @@ def generate(spec, force_offline=False):
              str(w.get("answer", ""))[:40])
             for w in spec["wrong_items"][:8])
     prompt = build_prompt(spec, mix, variant_text)
+    # 3.51.3：按一次出的题量给足输出长度。原来固定 3600 tokens，
+    # 30 道题 + 解析的 JSON 经常超过上限被截断 → 自动出题自 11-22 起一直失败退回离线模板。
+    _max_tokens = min(8000, max(2000, 1600 + count * 240))
     try:
-        content, latency = _chat(cfg, SYSTEM_PROMPT, prompt)
+        content, latency = _chat(cfg, SYSTEM_PROMPT, prompt, max_tokens=_max_tokens)
         raw = _extract_json(content)
         questions = normalize_ai_questions(raw, spec, "ai")
     except AIError as exc:

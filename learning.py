@@ -137,6 +137,7 @@ def topic_of(q):
 def _empty_device():
     return {"history": [], "wrong": [], "topics": {},
             "correct_streak": {},
+            "seen": {}, "seen_right": {}, "seen_wrong": {},
             "rounds": {"total": 0, "perfect": 0, "last": 0}}
 
 
@@ -190,6 +191,28 @@ def _dev(data, who, create=True):
         dev.setdefault("wrong", [])
         dev.setdefault("topics", {})
         dev.setdefault("rounds", {"total": 0, "perfect": 0, "last": 0})
+        if "seen" not in dev:
+            # 3.51.3：永久记录「这道题被这个人做过 / 对过 / 错过」。
+            # 原来只靠 history（只留最近 400 条）判断，旧题会随着 history 滚动
+            # 掉出去 → 又被当成「新题」反复抽到。这里回填一次，以后不再丢。
+            seen, sr, sw = {}, {}, {}
+            for h in dev.get("history") or []:
+                qid = h.get("qid")
+                if not qid:
+                    continue
+                seen[qid] = int(h.get("ts") or 0)
+                if h.get("ok"):
+                    sr[qid] = 1
+                else:
+                    sw[qid] = 1
+            for w in dev.get("wrong") or []:
+                qid = w.get("qid")
+                if qid and qid not in seen:
+                    seen[qid] = int(w.get("last_wrong") or 0)
+                    sw[qid] = 1
+            dev["seen"] = seen
+            dev["seen_right"] = sr
+            dev["seen_wrong"] = sw
         if "correct_streak" not in dev:
             # 3.51.1：老数据没有连续答对计数：从 history 的尾部推一遍
             # （同一题连续答对 +1，答错归零；只取 history 里还能看到的）
@@ -250,11 +273,18 @@ def record_answer(who, q, ok, ts=None, secs=None):
         dev["history"].append(hist_rec)
         dev["history"] = dev["history"][-HISTORY_LIMIT:]
         if q.get("id"):
+            _qid = q["id"]
             cs = dev.setdefault("correct_streak", {})
             if ok:
-                cs[q["id"]] = int(cs.get(q["id"], 0) or 0) + 1
+                cs[_qid] = int(cs.get(_qid, 0) or 0) + 1
             else:
-                cs[q["id"]] = 0
+                cs[_qid] = 0
+            # 3.51.3：永久记住做过/对过/错过（不受 history 400 条上限影响）
+            dev.setdefault("seen", {})[_qid] = int(ts)
+            if ok:
+                dev.setdefault("seen_right", {})[_qid] = 1
+            else:
+                dev.setdefault("seen_wrong", {})[_qid] = 1
         dev["diff"] = adjust_difficulty(dev)
 
         wrong = dev["wrong"]
@@ -342,8 +372,24 @@ def _merge_dev(a, b):
             correct_streak[qid] = int(correct_streak.get(qid, 0) or 0) + 1
         else:
             correct_streak[qid] = 0
+    seen, seen_right, seen_wrong = {}, {}, {}
+    for src in (a, b):
+        for qid, ts in (src.get("seen") or {}).items():
+            seen[qid] = max(int(seen.get(qid, 0) or 0), int(ts or 0))
+        seen_right.update(src.get("seen_right") or {})
+        seen_wrong.update(src.get("seen_wrong") or {})
+    for h in hist:
+        qid = h.get("qid")
+        if not qid:
+            continue
+        seen[qid] = max(int(seen.get(qid, 0) or 0), int(h.get("ts") or 0))
+        if h.get("ok"):
+            seen_right[qid] = 1
+        else:
+            seen_wrong[qid] = 1
     return {"history": hist, "wrong": wrong_list, "topics": topics,
-            "rounds": rounds, "correct_streak": correct_streak}
+            "rounds": rounds, "correct_streak": correct_streak,
+            "seen": seen, "seen_right": seen_right, "seen_wrong": seen_wrong}
 
 
 def migrate_bank_keys(mapping=None):
@@ -551,6 +597,13 @@ def done_qids(learner=None):
         rows = {key: rows.get(key)} if key in rows else {}
     done = set()
     for dev in rows.values():
+        if not isinstance(dev, dict):
+            continue
+        # 3.51.3：seen 是永久记录，不再只靠会滚动的 400 条 history
+        for qid in dev.get("seen") or {}:
+            qid = str(qid or "").strip()
+            if qid:
+                done.add(qid)
         for h in dev.get("history") or []:
             qid = str(h.get("qid") or "").strip()
             if qid:
@@ -1045,11 +1098,9 @@ def pick_questions(pool, who, n, now=None):
     weak = {w["topic"]: w for w in weak_topics(dev)}
     _, target_star = difficulty_of(dev)
     wrong = {str(w.get("qid") or ""): w for w in (dev.get("wrong") or [])}
-    seen_wrong, seen_right = set(), set()
-    for h in dev.get("history") or []:
-        qid = str(h.get("qid") or "")
-        if qid:
-            (seen_wrong if not h.get("ok") else seen_right).add(qid)
+    # 3.51.3：用永久的 seen_*（不再用滚动 history，避免旧题又被当新题）
+    seen_wrong = set(dev.get("seen_wrong") or {})
+    seen_right = set(dev.get("seen_right") or {})
 
     # 把整个题池分成四层
     tiers = ([], [], [], [])
