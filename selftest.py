@@ -2440,11 +2440,11 @@ def main():
               len({q["type"] for q in one}) >= 2)
 
         # ---- 3.13.0 组卷四层优先级：错题 → 新题 → 毕业错题 → 已会题 ----
-        check("组卷配额按 40/40/10/10 分配",
-              learning._quotas(10, learning.PICK_RATIOS) == [4, 4, 1, 1] and
-              learning._quotas(6, learning.PICK_RATIOS) == [2, 2, 1, 1] and
-              learning._quotas(1, learning.PICK_RATIOS) == [1, 0, 0, 0] and
-              learning._quotas(5, learning.PICK_RATIOS) == [2, 2, 1, 0],
+        check("组卷配额按 20/70/5/5 分配（新题 70%）",
+              learning._quotas(10, learning.PICK_RATIOS) == [2, 7, 1, 0] and
+              learning._quotas(6, learning.PICK_RATIOS) == [1, 4, 1, 0] and
+              learning._quotas(1, learning.PICK_RATIOS) == [0, 1, 0, 0] and
+              learning._quotas(5, learning.PICK_RATIOS) == [1, 4, 0, 0],
               str(learning._quotas(5, learning.PICK_RATIOS)))
         # 造一题「毕业错题」：错过一次，之后连对两次移出错题本
         for ok in (False, True, True):
@@ -2468,26 +2468,26 @@ def main():
             for q in picked10:
                 k = _tier_of(q["id"])
                 buckets[k] = buckets.get(k, 0) + 1
-            # 3.51.1：q17 连续答对 2 次已成「已掌握」，不再参与组卷；
-            # 原先的「毕业错题」名额顺延 → 多抽一道错题（A），组成变成 5/4/0/1
-            if buckets != {"A": 5, "B": 4, "D": 1}:
+            # 3.51.2：新题比例 70% → 10 题 = 错题 2 + 新题 7 + 毕业错题 1（空）
+            # + 已会题 0；q17 连续对 2 次已掌握被排除，空出的 1 个名额顺延给错题 → 3/7
+            if buckets != {"A": 3, "B": 7}:
                 mix_ok = False
                 break
-        check("已掌握（原毕业错题）不参与组卷，份额顺延（3.51.1）",
+        check("新题占 70%：10 题 = 3 错题 + 7 新题（已掌握题排除，3.51.2）",
               mix_ok and all(q.get("id") != "q17" for q in picked10),
               str(buckets))
 
-        # 错题只有 2 道时：份额顺延，整轮 6 题 = 2 错题 + 4 新题
-        # （M2 只做过 q00/q01 两道错题，对它来说其余全是没做过的新题）
+        # 错题只有 2 道时：新题 70% 的配额 4 道照拿，错题名额顺延补齐 → 2 错题 + 4 新题
+        # （M2 只做过 q10/q20 两道错题，且属不同知识点，避免单知识点上限影响）
         M2 = "02:00:00:00:00:77"
-        learning.record_answer(M2, pool[0], False)
-        learning.record_answer(M2, pool[1], False)
+        learning.record_answer(M2, pool[10], False)
+        learning.record_answer(M2, pool[20], False)
         p2 = learning.pick_questions(pool, M2, 6, later)
         p2_ids = {q["id"] for q in p2}
-        check("某层题不够时份额自动顺延（2 道错题 + 4 道新题）",
+        check("错题不够时新题仍占 4/6 且份额顺延给错题（3.51.2）",
               len(p2) == 6 and len(p2_ids) == 6 and
-              len(p2_ids & {"q00", "q01"}) == 2 and
-              len(p2_ids - {"q00", "q01"}) == 4,
+              len(p2_ids & {"q10", "q20"}) == 2 and
+              len(p2_ids - {"q10", "q20"}) == 4,
               str(sorted(p2_ids)))
         learning.clear(M2)
 
@@ -3050,7 +3050,7 @@ def main():
     with open(os.path.join(BASE, "learning.py"), encoding="utf-8") as f:
         learning_src = f.read()
     check("组卷按四层优先级取题（错题/新题/毕业错题/已会题）",
-          "PICK_RATIOS = (0.40, 0.40, 0.10, 0.10)" in learning_src and
+          "PICK_RATIOS = (0.20, 0.70, 0.05, 0.05)" in learning_src and
           "def _quotas" in learning_src and
           "shortfall" in learning_src and
           "_weak_order" in learning_src and
