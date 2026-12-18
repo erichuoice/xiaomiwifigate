@@ -600,7 +600,17 @@ def done_qids(learner=None):
         if not isinstance(dev, dict):
             continue
         # 3.51.3：seen 是永久记录，不再只靠会滚动的 400 条 history
-        for qid in dev.get("seen") or {}:
+        # （老文件可能还没写过 seen：先用 history+错题本现算，不丢人）
+        _seen = dev.get("seen")
+        if _seen is None:
+            _seen = {}
+            for h in dev.get("history") or []:
+                if h.get("qid"):
+                    _seen[h["qid"]] = h.get("ts") or 0
+            for w in dev.get("wrong") or []:
+                if w.get("qid") and w["qid"] not in _seen:
+                    _seen[w["qid"]] = w.get("last_wrong") or 0
+        for qid in _seen:
             qid = str(qid or "").strip()
             if qid:
                 done.add(qid)

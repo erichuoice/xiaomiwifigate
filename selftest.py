@@ -1973,6 +1973,13 @@ def main():
         _doneset = learning.done_qids("bank_seen")
         check("history 滚出上限后，做过的题仍算做过（3.51.3）",
               {"qs0", "qs1", "qs2"} <= _doneset, str(sorted(_doneset))[:80])
+        # 老学情文件里还没有 seen 字段时：done_qids 也要能从 history/错题本推出来
+        with open(learning.PATH, "w", encoding="utf-8") as _f:
+            json.dump({"learners": {"bank_legacy": {
+                "history": [{"qid": "ql1", "ok": True, "ts": 1}],
+                "wrong": [{"qid": "ql2"}]}}}, _f, ensure_ascii=False)
+        check("旧学情还没有 seen 时 done_qids 从 history 推算（3.51.4）",
+              {"ql1", "ql2"} <= learning.done_qids("bank_legacy"))
     finally:
         learning.PATH = _old_ll3
 
