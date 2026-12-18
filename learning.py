@@ -42,7 +42,7 @@ PATH = os.path.join(STATE, "learning.json")
 HISTORY_LIMIT = 400
 WRONG_LIMIT = 200
 TOPIC_LIMIT = 120
-MASTERED_RIGHT = 3          # 3.51.0：累计答对 3 次即视为掌握，不再进入出题范围
+MASTERED_STREAK = 2         # 3.51.1：连续答对 2 次即视为掌握，不再进入出题范围（答错清零重算）
 MAX_ANSWER_SECS = 3600      # 单题答题时间上限（秒），防止挂机一小时污染平均用时
 _lock = threading.Lock()
 
@@ -136,7 +136,7 @@ def topic_of(q):
 
 def _empty_device():
     return {"history": [], "wrong": [], "topics": {},
-            "right_counts": {},
+            "correct_streak": {},
             "rounds": {"total": 0, "perfect": 0, "last": 0}}
 
 
@@ -190,13 +190,19 @@ def _dev(data, who, create=True):
         dev.setdefault("wrong", [])
         dev.setdefault("topics", {})
         dev.setdefault("rounds", {"total": 0, "perfect": 0, "last": 0})
-        if "right_counts" not in dev:
-            # 老数据没有累计答对次数：从现有 history 推一遍（只取能看到的）
-            rc = {}
+        if "correct_streak" not in dev:
+            # 3.51.1：老数据没有连续答对计数：从 history 的尾部推一遍
+            # （同一题连续答对 +1，答错归零；只取 history 里还能看到的）
+            st = {}
             for h in dev.get("history") or []:
-                if h.get("ok") and h.get("qid"):
-                    rc[h["qid"]] = rc.get(h["qid"], 0) + 1
-            dev["right_counts"] = rc
+                qid = h.get("qid")
+                if not qid:
+                    continue
+                if h.get("ok"):
+                    st[qid] = int(st.get(qid, 0) or 0) + 1
+                else:
+                    st[qid] = 0
+            dev["correct_streak"] = st
     return dev or _empty_device()
 
 
@@ -207,7 +213,8 @@ def record_answer(who, q, ok, ts=None, secs=None):
 
     who = 学习者（3.18.0 起 = 题库 id，一个人一套题库，不按设备区分）。
     secs：3.51.0 起记录这道题的答题用时（秒），存进 history[].secs；
-    ok 时同时累计 right_counts[qid]（答对 3 次后不再进入出题范围）。
+    correct_streak[qid]：连续答对次数（答对 +1，答错清零）；
+    连续答对 2 次后不再进入出题范围（3.51.1）。
     """
     who = str(who or "").strip().lower()
     if not who:
@@ -242,9 +249,12 @@ def record_answer(who, q, ok, ts=None, secs=None):
             hist_rec["secs"] = secs_v
         dev["history"].append(hist_rec)
         dev["history"] = dev["history"][-HISTORY_LIMIT:]
-        if ok and q.get("id"):
-            rc = dev.setdefault("right_counts", {})
-            rc[q["id"]] = int(rc.get(q["id"], 0) or 0) + 1
+        if q.get("id"):
+            cs = dev.setdefault("correct_streak", {})
+            if ok:
+                cs[q["id"]] = int(cs.get(q["id"], 0) or 0) + 1
+            else:
+                cs[q["id"]] = 0
         dev["diff"] = adjust_difficulty(dev)
 
         wrong = dev["wrong"]
@@ -323,16 +333,17 @@ def _merge_dev(a, b):
         rounds["total"] += int(src.get("total", 0))
         rounds["perfect"] += int(src.get("perfect", 0))
         rounds["last"] = max(rounds["last"], int(src.get("last", 0)))
-    right_counts = {}
-    for src in (a.get("right_counts") or {}, b.get("right_counts") or {}):
-        for qid, cnt in src.items():
-            right_counts[qid] = right_counts.get(qid, 0) + int(cnt or 0)
-    if not right_counts:
-        for h in hist:
-            if h.get("ok") and h.get("qid"):
-                right_counts[h["qid"]] = right_counts.get(h["qid"], 0) + 1
+    correct_streak = {}
+    for h in hist:
+        qid = h.get("qid")
+        if not qid:
+            continue
+        if h.get("ok"):
+            correct_streak[qid] = int(correct_streak.get(qid, 0) or 0) + 1
+        else:
+            correct_streak[qid] = 0
     return {"history": hist, "wrong": wrong_list, "topics": topics,
-            "rounds": rounds, "right_counts": right_counts}
+            "rounds": rounds, "correct_streak": correct_streak}
 
 
 def migrate_bank_keys(mapping=None):
@@ -585,7 +596,7 @@ def question_stats(who):
         return {}
     with _lock:
         dev = dict(_dev(_load(), key, create=False))
-    rc = dev.get("right_counts") or {}
+    cs = dev.get("correct_streak") or {}
     out = {}
     for h in dev.get("history") or []:
         qid = str(h.get("qid") or "").strip()
@@ -609,8 +620,8 @@ def question_stats(who):
     for qid, rec in out.items():
         rec["avg_secs"] = (round(rec["time_total"] / rec["time_n"], 1)
                            if rec["time_n"] else None)
-        rec["right_all"] = int(rc.get(qid, 0) or 0)
-        rec["mastered"] = rec["right_all"] >= MASTERED_RIGHT
+        rec["streak"] = int(cs.get(qid, 0) or 0)
+        rec["mastered"] = rec["streak"] >= MASTERED_STREAK
     return out
 
 
@@ -795,7 +806,7 @@ def ability(who, now=None):
     _times = [float(h.get("secs")) for h in hist
               if isinstance(h.get("secs"), (int, float))]
     _avg_secs = round(sum(_times) / len(_times), 1) if _times else None
-    _rc = dev.get("right_counts") or {}
+    _rc = dev.get("correct_streak") or {}
     return {
         "learner": str(who or "").strip().lower(),
         "total": len(hist), "correct": correct,
@@ -815,7 +826,7 @@ def ability(who, now=None):
         "topics": topics,
         "avg_secs": _avg_secs,
         "mastered_count": sum(1 for c in _rc.values()
-                              if int(c or 0) >= MASTERED_RIGHT),
+                              if int(c or 0) >= MASTERED_STREAK),
         "wrong": [{
             "qid": w.get("qid", ""), "text": w.get("text", "")[:120],
             "topic": w.get("topic", ""), "subject": w.get("subject", ""),
@@ -1020,14 +1031,14 @@ def pick_questions(pool, who, n, now=None):
     except Exception:
         dev = _empty_device()
     # 3.51.0：累计答对 3 次的题（已掌握）不进正常出题范围
-    rc = dev.get("right_counts") or {}
+    rc = dev.get("correct_streak") or {}
 
-    def _right_count(q):
+    def _streak_of(q):
         return int(rc.get(str(q.get("id") or ""), 0) or 0)
 
     mastered_ids = {str(q.get("id") or "") for q in full_pool
                     if str(q.get("id") or "")
-                    and _right_count(q) >= MASTERED_RIGHT}
+                    and _streak_of(q) >= MASTERED_STREAK}
     pool = [q for q in full_pool
             if str(q.get("id") or "") not in mastered_ids]
     weak = {w["topic"]: w for w in weak_topics(dev)}
@@ -1125,7 +1136,7 @@ def pick_questions(pool, who, n, now=None):
         _rest = [q for q in full_pool
                  if str(q.get("id") or "") in mastered_ids
                  and q.get("id") not in used]
-        _rest.sort(key=lambda q: (_right_count(q),
+        _rest.sort(key=lambda q: (_streak_of(q),
                                   _last.get(str(q.get("id") or ""), 0)))
         for q in _rest:
             if len(chosen) >= n:

@@ -1343,7 +1343,7 @@
           (qs.avg_secs != null
             ? ' <span class="pill">平均用时 ' + qs.avg_secs + ' 秒</span>' : '') +
           (qs.mastered
-            ? ' <span class="pill ok">已掌握 · 答对 ' + (qs.right_all || 0) +
+            ? ' <span class="pill ok">已掌握 · 连续答对 ' + (qs.streak || 0) +
               ' 次不再出题</span>' : '')
         : '<span class="pill">做过 0 次</span>';
       meta.innerHTML = escHtml([typeCn, q.stage || '未分学段', q.grade, q.subject,

@@ -1868,27 +1868,41 @@ def main():
     check("题目统计记录平均用时（3.51.0）",
           abs(float(_st.get("avg_secs") or 0) - 1.5) < 0.01 and
           _st.get("time_n") == 1, str(_st.get("avg_secs")))
-    # 直接往学情里再补 3 次答对（模拟多轮答对同一题）
+    # 3.51.1：连续答对 2 次 = 已掌握；答错清零重算
     _mid = _tm_qs[0]["id"]
-    for _k in range(3):
-        learning.record_answer(_tm_id, _tm_qs[0], True, secs=2.0)
+    learning.record_answer(_tm_id, _tm_qs[0], False, secs=2.0)
+    learning.record_answer(_tm_id, _tm_qs[0], True, secs=2.0)
     code, _qs = admin("/api/admin/question/stats?bank=" + _tm_id)
     _st2 = ((_qs or {}).get("stats") or {}).get(_mid) or {}
-    check("累计答对 3 次标记已掌握（3.51.0）",
-          _st2.get("mastered") is True and _st2.get("right_all", 0) >= 3,
-          str(_st2.get("right_all")))
+    check("连续答对 1 次还不算掌握（3.51.1）",
+          _st2.get("mastered") is False and _st2.get("streak") == 1,
+          str(_st2.get("streak")))
+    learning.record_answer(_tm_id, _tm_qs[0], True, secs=2.0)
+    code, _qs = admin("/api/admin/question/stats?bank=" + _tm_id)
+    _st2 = ((_qs or {}).get("stats") or {}).get(_mid) or {}
+    check("连续答对 2 次标记已掌握（3.51.1）",
+          _st2.get("mastered") is True and _st2.get("streak") == 2,
+          str(_st2.get("streak")))
+    learning.record_answer(_tm_id, _tm_qs[0], False, secs=2.0)
+    code, _qs = admin("/api/admin/question/stats?bank=" + _tm_id)
+    _st3 = ((_qs or {}).get("stats") or {}).get(_mid) or {}
+    check("答错一次连续答对清零、不再算掌握（3.51.1）",
+          _st3.get("mastered") is False and _st3.get("streak") == 0,
+          str(_st3.get("streak")))
+    learning.record_answer(_tm_id, _tm_qs[0], True, secs=2.0)
+    learning.record_answer(_tm_id, _tm_qs[0], True, secs=2.0)
     _seen = []
     for _k in range(3):
         code, rnd = start(0, target=_tm_mac)
         _seen.append((rnd.get("question") or {}).get("id"))
-    check("已掌握的题目不再进入正常组卷（3.51.0）",
+    check("已掌握的题目不再进入正常组卷（3.51.1）",
           all(x and x != _mid for x in _seen), str(_seen))
     # 未掌握的题不够时，才用已掌握的题兜底
     for _q in _tm_qs:
-        for _k in range(3):
-            learning.record_answer(_tm_id, _q, True, secs=1.0)
+        learning.record_answer(_tm_id, _q, True, secs=1.0)
+        learning.record_answer(_tm_id, _q, True, secs=1.0)
     code, rnd = start(0, target=_tm_mac)
-    check("未掌握的不够时已掌握题兜底（3.51.0）",
+    check("未掌握的不够时已掌握题兜底（3.51.1）",
           code == 200 and (rnd.get("question") or {}).get("id") in _tm_ans,
           str(code))
     admin("/api/admin/bank/delete", {"id": _tm_id})
@@ -1896,13 +1910,13 @@ def main():
 
     with open(os.path.join(BASE, "static", "admin.html"), encoding="utf-8") as _f:
         _adm_t = _f.read()
-    check("后台题目列表展示平均用时与已掌握标记（3.51.0）",
-          "平均用时 " in _adm_t and "已掌握 · 答对 " in _adm_t and
+    check("后台题目列表展示平均用时与已掌握标记（3.51.1）",
+          "平均用时 " in _adm_t and "已掌握 · 连续答对 " in _adm_t and
           "mastered_count" in _adm_t)
-    check("学情页展示平均用时（3.51.0）",
+    check("学情页展示平均用时（3.51.1）",
           "平均用时<b>" in _adm_t and "已掌握<b>" in _adm_t)
 
-    # 纯函数单测：record_answer 记时间和累计答对次数
+    # 纯函数单测：record_answer 记时间和连续答对清零
     _old_ll = learning.PATH
     try:
         learning.PATH = os.path.join(tempfile.mkdtemp(prefix="wg-time-"),
@@ -1918,21 +1932,25 @@ def main():
               _us.get("time_n") == 3 and
               abs((_us.get("avg_secs") or 0) - 2.3) < 0.05,
               str(_us.get("avg_secs")))
-        check("答错不清零累计答对次数（3.51.0）",
-              _us.get("right_all") == 2 and _us.get("mastered") is False,
-              str(_us.get("right_all")))
+        check("答错后连续答对计数清零（3.51.1）",
+              _us.get("streak") == 0 and _us.get("mastered") is False,
+              str(_us.get("streak")))
         learning.record_answer("bank_t", _uq, True, secs=2.0)
         _us = learning.question_stats("bank_t").get("q_tm") or {}
-        check("累计答对 3 次后掌握（unit，3.51.0）",
-              _us.get("right_all") == 3 and _us.get("mastered") is True)
+        check("连续答对 1 次还不算掌握（unit，3.51.1）",
+              _us.get("streak") == 1 and _us.get("mastered") is False)
+        learning.record_answer("bank_t", _uq, True, secs=2.0)
+        _us = learning.question_stats("bank_t").get("q_tm") or {}
+        check("连续答对 2 次后掌握（unit，3.51.1）",
+              _us.get("streak") == 2 and _us.get("mastered") is True)
         _uo = {"id": "q_other", "text": "另一题", "options": ["A", "B"],
                "answer": 0, "subject": "数学", "type": "single", "topic": "加法"}
         _picked = learning.pick_questions([_uq, _uo], "bank_t", 1)
-        check("pick_questions 不再抽已掌握题（3.51.0）",
+        check("pick_questions 不再抽已掌握题（3.51.1）",
               len(_picked) == 1 and _picked[0]["id"] == "q_other",
               str([q.get("id") for q in _picked]))
         _picked2 = learning.pick_questions([_uq], "bank_t", 1)
-        check("只剩已掌握题时可兜底出题（3.51.0）",
+        check("只剩已掌握题时可兜底出题（3.51.1）",
               len(_picked2) == 1 and _picked2[0]["id"] == "q_tm")
     finally:
         learning.PATH = _old_ll
@@ -2450,11 +2468,14 @@ def main():
             for q in picked10:
                 k = _tier_of(q["id"])
                 buckets[k] = buckets.get(k, 0) + 1
-            if buckets != {"A": 4, "B": 4, "C": 1, "D": 1}:
+            # 3.51.1：q17 连续答对 2 次已成「已掌握」，不再参与组卷；
+            # 原先的「毕业错题」名额顺延 → 多抽一道错题（A），组成变成 5/4/0/1
+            if buckets != {"A": 5, "B": 4, "D": 1}:
                 mix_ok = False
                 break
-        check("一轮 10 题按 4 错题/4 新题/1 毕业错题/1 已会题组成",
-              mix_ok, str(buckets))
+        check("已掌握（原毕业错题）不参与组卷，份额顺延（3.51.1）",
+              mix_ok and all(q.get("id") != "q17" for q in picked10),
+              str(buckets))
 
         # 错题只有 2 道时：份额顺延，整轮 6 题 = 2 错题 + 4 新题
         # （M2 只做过 q00/q01 两道错题，对它来说其余全是没做过的新题）
